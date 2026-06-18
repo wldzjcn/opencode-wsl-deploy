@@ -1,0 +1,165 @@
+# =============================================================================
+# GitHub Actions: WSL 真实环境测试
+# -----------------------------------------------------------------------------
+# 在 Windows runner 上启用 WSL, 装 Ubuntu 24.04, 跑完整测试
+# 真正模拟用户的 WSL 环境 (systemd + WSLg + ufw + OpenCode)
+# 注意: 这个工作流比 ci.yml 慢 (5-10 分钟), 默认只在 schedule/手动触发
+# =============================================================================
+
+name: WSL Real Environment Test
+
+on:
+  workflow_dispatch:        # 手动触发
+  schedule:
+    # 每周日 2 点跑 (UTC), 验证主分支最新代码在 WSL 中仍可用
+    - cron: '0 2 * * 0'
+
+# 取消旧运行
+concurrency:
+  group: wsl-test-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  SCRIPT_NAME: setup-opencode-wsl.sh
+  DEBIAN_FRONTEND: noninteractive
+
+jobs:
+  wsl-test:
+    name: 🐧 WSL Ubuntu 24.04 测试
+    runs-on: windows-latest   # ⚠️ 必须是 Windows runner 才能跑 WSL
+    timeout-minutes: 25
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 🔍 检查 WSL 状态
+        shell: pwsh
+        run: |
+          $wslStatus = wsl --status 2>&1
+          Write-Host "WSL status:`n$wslStatus"
+
+          # 列出已装发行版
+          $distros = wsl --list --verbose 2>&1
+          Write-Host "Distros:`n$distros"
+
+      - name: 🐧 启用 WSL + 安装 Ubuntu 24.04
+        shell: pwsh
+        run: |
+          Write-Host "::group::启用 WSL 功能"
+          # 启用 WSL 功能 (需要管理员)
+          dism.exe /online /enable-feature /featurename:Microsoft-Windows-Subsystem-Linux /all /norestart 2>&1 | Out-Null
+          dism.exe /online /enable-feature /featurename:VirtualMachinePlatform /all /norestart 2>&1 | Out-Null
+
+          # 设 WSL 2 为默认
+          wsl --set-default-version 2
+
+          # 检查 Ubuntu-24.04 是否已装
+          $distros = wsl --list --quiet 2>&1
+          if ($distros -notmatch 'Ubuntu-24\.04') {
+            Write-Host "安装 Ubuntu-24.04..."
+            wsl --install -d Ubuntu-24.04 --no-launch
+          } else {
+            Write-Host "✓ Ubuntu-24.04 已装"
+          }
+
+          # 启动一次让它完成初始化
+          wsl -d Ubuntu-24.04 -- echo "init-done"
+
+      - name: ⏳ 等待 WSL 启动完成
+        shell: pwsh
+        run: |
+          Write-Host "等待 WSL 启动..."
+          $maxAttempts = 12
+          for ($i = 0; $i -lt $maxAttempts; $i++) {
+            $result = wsl -d Ubuntu-24.04 -- echo "alive" 2>&1
+            if ($result -eq "alive") {
+              Write-Host "✓ WSL 已就绪 (尝试 $($i+1)/$maxAttempts)"
+              exit 0
+            }
+            Start-Sleep -Seconds 5
+          }
+          Write-Error "WSL 未能在 60s 内启动"
+          exit 1
+
+      - name: 📂 传脚本到 WSL
+        shell: pwsh
+        run: |
+          # 复制脚本到 WSL 家目录
+          $wslPath = "\\wsl.localhost\Ubuntu-24.04\home\$env:USERNAME\setup-opencode-wsl.sh"
+          Copy-Item -Path "$env:SCRIPT_NAME" -Destination $wslPath -Force
+          Write-Host "✓ 脚本已传: $wslPath"
+
+      - name: 🐧 基础检查
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "uname -a; cat /etc/os-release | head -3; echo ---; whoami"
+
+      - name: 🐧 语法检查
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "bash -n ~/$env:SCRIPT_NAME && echo 'OK syntax'"
+
+      - name: 🐧 跑 --help
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "chmod +x ~/$env:SCRIPT_NAME && ~/$env:SCRIPT_NAME --help | head -30"
+
+      - name: 🐧 完整部署 (systemd + ufw)
+        shell: pwsh
+        run: |
+          # 注入 mock API Key (CI 中跑, 不会真发请求)
+          wsl -d Ubuntu-24.04 -- bash -c @'
+            set -e
+            export DEEPSEEK_API_KEY="sk-test-fake-for-ci"
+
+            # 跑完整部署
+            bash ~/$($env:SCRIPT_NAME) --no-smoke
+          '@
+
+      - name: 🐧 验证 systemd 服务
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "sudo systemctl status opencode.service --no-pager -n 5"
+
+      - name: 🐧 验证 ufw 规则
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "sudo ufw status | head -20"
+
+      - name: 🐧 验证端口监听
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "ss -tln 2>/dev/null | grep 4096 || netstat -tln 2>/dev/null | grep 4096"
+
+      - name: 🐧 幂等性测试
+        shell: pwsh
+        run: |
+          wsl -d Ubuntu-24.04 -- bash -c "bash ~/$($env:SCRIPT_NAME) --no-smoke && echo '✓ 幂等性通过'"
+
+      - name: 📤 收集日志
+        if: always()
+        shell: pwsh
+        run: |
+          mkdir -p logs
+          wsl -d Ubuntu-24.04 -- bash -c "sudo journalctl -u opencode.service -n 100 --no-pager" > logs/journal.log 2>&1
+          wsl -d Ubuntu-24.04 -- bash -c "ls -la ~/.config/opencode/" > logs/config.log 2>&1
+          wsl -d Ubuntu-24.04 -- bash -c "cat ~/.config/opencode/opencode.json" > logs/opencode.json 2>&1
+          Get-Content logs/journal.log
+          Get-Content logs/config.log
+
+      - name: 🧹 清理 WSL 环境
+        if: always()
+        shell: pwsh
+        run: |
+          # 关停服务 (避免后续任务受影响)
+          wsl -d Ubuntu-24.04 -- bash -c "sudo systemctl stop opencode.service 2>/dev/null; sudo systemctl disable opencode.service 2>/dev/null; true"
+
+      - name: 📤 上传日志 artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: wsl-test-logs
+          path: logs/
+          retention-days: 14

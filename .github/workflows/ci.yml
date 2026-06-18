@@ -1,0 +1,415 @@
+# =============================================================================
+# GitHub Actions CI for setup-opencode-wsl.sh
+# -----------------------------------------------------------------------------
+# 跑全套静态检查 + 功能测试 + 集成测试
+# 触发时机: push / pull_request / manual / schedule
+# =============================================================================
+
+name: CI
+
+on:
+  push:
+    branches: [main, dev, feature/**]
+    tags: ['v*']
+  pull_request:
+    branches: [main, dev]
+  workflow_dispatch:
+    inputs:
+      verbose:
+        description: '详细输出'
+        required: false
+        default: 'false'
+  schedule:
+    # 每周一凌晨 3 点跑完整测试 (cron UTC)
+    - cron: '0 3 * * 1'
+
+# 取消进行中的旧运行 (新 push 触发时)
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# 全局环境变量
+env:
+  SCRIPT_NAME: setup-opencode-wsl.sh
+  SCRIPT_PATH: ${{ github.workspace }}/${{ env.SCRIPT_NAME }}
+  DEBIAN_FRONTEND: noninteractive
+  PYTHONDONTWRITEBYTECODE: '1'
+
+# -----------------------------------------------------------------------------
+# 任务 1: 快速静态检查 (push 必跑, < 30s)
+# -----------------------------------------------------------------------------
+jobs:
+  lint:
+    name: 📋 Lint & Static Analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 📥 检出代码
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # 完整历史, 给 diff 检查用
+
+      - name: 🐚 安装 ShellCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y shellcheck
+
+      - name: ✅ Bash 语法检查
+        run: |
+          echo "::group::bash -n"
+          bash -n "$SCRIPT_PATH"
+          echo "✓ bash 语法正确"
+
+      - name: 🔍 ShellCheck 静态分析
+        run: |
+          echo "::group::shellcheck (default severity)"
+          shellcheck "$SCRIPT_PATH"
+
+      - name: 🔬 ShellCheck 严格模式 (warning+)
+        run: |
+          echo "::group::shellcheck (severity: warning)"
+          shellcheck --severity=warning "$SCRIPT_PATH"
+
+      - name: 📏 脚本行数 / 字节数检查
+        run: |
+          LINES=$(wc -l < "$SCRIPT_PATH")
+          BYTES=$(wc -c < "$SCRIPT_PATH")
+          echo "lines=$LINES"
+          echo "bytes=$BYTES"
+
+          # 大小软限制: < 50KB
+          if [ "$BYTES" -gt 51200 ]; then
+            echo "::warning::脚本超过 50KB ($BYTES bytes), 考虑拆分为模块"
+          fi
+
+          # 必填函数检查
+          for fn in step_check step_install step_config step_envfile step_systemd step_firewall step_smoke step_summary; do
+            if ! grep -q "^${fn}()" "$SCRIPT_PATH"; then
+              echo "::error::缺失核心函数: $fn"
+              exit 1
+            fi
+          done
+          echo "✓ 核心函数齐全 (8 个步骤)"
+
+      - name: 🚫 硬编码密钥扫描
+        run: |
+          echo "::group::secret scan"
+          # 启发式检测: sk-, ghp_, AKIA, AIza 等前缀
+          if grep -rEn '(sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|AKIA[A-Z0-9]{16}|AIza[0-9A-Za-z_-]{35})' \
+              --include='*.sh' --include='*.md' --include='*.json' --include='*.yml' .; then
+            echo "::error::检测到疑似硬编码密钥!"
+            exit 1
+          fi
+          echo "✓ 无硬编码密钥"
+
+      - name: ⚠️ 危险命令扫描
+        run: |
+          # 检查 rm -rf 出现在敏感路径
+          if grep -nE 'rm -rf\s+(/\s|/\*|\$HOME|~|\$HOME/\.)' "$SCRIPT_PATH" | grep -v 'rm -rf.*\.bak' | grep -v '#'; then
+            echo "::warning::发现可能危险的 rm -rf, 请人工审查"
+          fi
+          echo "✓ 危险命令扫描完成"
+
+      - name: 📤 上传 Lint 报告
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: lint-report
+          path: |
+            shellcheck.txt
+            shellcheck-strict.txt
+          retention-days: 7
+
+# -----------------------------------------------------------------------------
+# 任务 2: 帮助输出验证 (< 30s)
+# -----------------------------------------------------------------------------
+  help:
+    name: 📖 --help 输出验证
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    needs: lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置可执行
+        run: chmod +x "$SCRIPT_PATH"
+
+      - name: 跑 --help
+        id: help
+        run: |
+          set -e
+          HELP_OUT=$("$SCRIPT_PATH" --help)
+          echo "$HELP_OUT"
+
+          # 必含关键词检查
+          for kw in "PROVIDERS" "PORT" "systemd" "firewall" "uninstall"; do
+            if ! echo "$HELP_OUT" | grep -qi "$kw"; then
+              echo "::error::--help 缺少关键词: $kw"
+              exit 1
+            fi
+          done
+          echo "✓ --help 包含所有必填项"
+
+      - name: 跑 --version (如支持)
+        continue-on-error: true
+        run: |
+          if "$SCRIPT_PATH" --version 2>/dev/null; then
+            echo "✓ --version 可用"
+          else
+            echo "ℹ --version 未实现 (可选)"
+          fi
+
+# -----------------------------------------------------------------------------
+# 任务 3: 集成测试 - 模拟 WSL 环境 (无 systemd, 无 ufw)
+# -----------------------------------------------------------------------------
+  integration-test:
+    name: 🧪 集成测试 (模拟 WSL)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    needs: [lint, help]
+    strategy:
+      fail-fast: false
+      matrix:
+        ubuntu: ['ubuntu-24.04', 'ubuntu-22.04']
+        mode:
+          - 'pure-local'         # 纯本地: --no-systemd --no-firewall
+          - 'with-firewall'      # 启用 ufw: --no-systemd
+        include:
+          - ubuntu: ubuntu-24.04
+            mode: 'pure-local'
+
+    env:
+      DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || 'sk-test-fake-key-for-ci' }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: 设置可执行
+        run: chmod +x "$SCRIPT_PATH"
+
+      - name: 准备 mock 环境
+        run: |
+          # CI 环境的 ubuntu-latest 默认无 systemd, 需确保脚本能优雅降级
+          if [ "$(stat -fc %T / 2>/dev/null || stat -f %T /)" = "overlayfs" ] \
+             || [ -f /.dockerenv ]; then
+            echo "🐳 检测到容器环境 (非 WSL)"
+            # 在容器内强行启动 systemd (很多 CI runner 跑在容器里)
+            sudo apt-get update
+            sudo apt-get install -y systemd systemd-sysv dbus
+          fi
+
+      - name: 跑集成测试
+        id: test
+        run: |
+          set +e
+          case "${{ matrix.mode }}" in
+            pure-local)
+              echo "::group::测试模式: 纯本地 (无 systemd, 无 ufw)"
+              "$SCRIPT_PATH" --no-systemd --no-firewall --no-smoke
+              ;;
+            with-firewall)
+              echo "::group::测试模式: 启用 ufw"
+              sudo apt-get install -y ufw
+              "$SCRIPT_PATH" --no-systemd --no-smoke
+              ;;
+          esac
+          RC=$?
+          echo "exit_code=$RC" >> "$GITHUB_OUTPUT"
+          exit $RC
+
+      - name: 验证 opencode 可用
+        if: success()
+        run: |
+          if command -v opencode >/dev/null 2>&1; then
+            echo "✓ opencode 已安装: $(opencode --version | head -1)"
+            opencode models 2>&1 | head -5
+          else
+            echo "::error::opencode 未安装"
+            exit 1
+          fi
+
+      - name: 验证配置文件
+        if: success()
+        run: |
+          test -f "$HOME/.config/opencode/opencode.json" \
+            && echo "✓ opencode.json 存在" \
+            || (echo "::error::opencode.json 缺失"; exit 1)
+
+          # JSON 格式校验
+          python3 -c "import json; json.load(open('$HOME/.config/opencode/opencode.json'))" \
+            && echo "✓ JSON 格式正确" \
+            || (echo "::error::JSON 格式错误"; exit 1)
+
+          # 必含字段
+          python3 -c "
+          import json, sys
+          cfg = json.load(open('$HOME/.config/opencode/opencode.json'))
+          for key in ['\$schema', 'permission', 'watcher', 'provider']:
+              if key not in cfg:
+                  print(f'::error::缺失字段: {key}')
+                  sys.exit(1)
+          print('✓ 必填字段齐全')
+          "
+
+      - name: 幂等性测试 (再跑一次)
+        if: success()
+        run: |
+          echo "::group::第二次跑, 验证幂等性"
+          "$SCRIPT_PATH" --no-systemd --no-firewall --no-smoke
+          echo "✓ 幂等性通过 (第二次跑没破坏)"
+
+# -----------------------------------------------------------------------------
+# 任务 4: 真实冒烟测试 (需 API Key, 可选)
+# -----------------------------------------------------------------------------
+  smoke-test:
+    name: 🔥 冒烟测试 (需 API Key)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    needs: [lint, help]
+    if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
+    steps:
+      - uses: actions/checkout@v4
+      - run: chmod +x "$SCRIPT_PATH"
+
+      - name: 跳过 (无 API Key)
+        if: env.DEEPSEEK_API_KEY == 'sk-test-fake-key-for-ci'
+        run: |
+          echo "::warning::DEEPSEEK_API_KEY 未配置, 跳过冒烟测试"
+          echo "提示: 在仓库 Settings > Secrets > Actions 添加 DEEPSEEK_API_KEY 即可启用"
+
+      - name: 跑冒烟测试
+        if: env.DEEPSEEK_API_KEY != 'sk-test-fake-key-for-ci'
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set -e
+          "$SCRIPT_PATH" --no-systemd --no-firewall
+          echo "✓ 冒烟测试通过"
+
+# -----------------------------------------------------------------------------
+# 任务 5: 文档质量检查
+# -----------------------------------------------------------------------------
+  docs:
+    name: 📚 文档检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: README.md 必含项
+        run: |
+          REQUIRED=(
+            "快速开始"
+            "前置要求"
+            "故障排查"
+            "卸载"
+            "许可证"
+          )
+          MISSING=()
+          for kw in "${REQUIRED[@]}"; do
+            if ! grep -q "$kw" README.md; then
+              MISSING+=("$kw")
+            fi
+          done
+          if [ ${#MISSING[@]} -gt 0 ]; then
+            echo "::error::README.md 缺少章节: ${MISSING[*]}"
+            exit 1
+          fi
+          echo "✓ README.md 包含所有必填章节"
+
+      - name: CHANGELOG.md 格式检查
+        run: |
+          # 检查 Keep a Changelog 标准结构
+          for section in "## \[Unreleased\]" "## \[1.0.0\]" "### ✨ Added" "### 🐛 Fixed"; do
+            if ! grep -E "$section" CHANGELOG.md; then
+              echo "::error::CHANGELOG.md 缺少 section: $section"
+              exit 1
+            fi
+          done
+          echo "✓ CHANGELOG.md 符合 Keep a Changelog 1.1.0 规范"
+
+      - name: 死链检查
+        continue-on-error: true
+        run: |
+          # 提取 markdown 中的本地链接
+          grep -oE '\]\(([^)]+)\)' README.md CHANGELOG.md \
+            | sed -E 's/^\]\(//;s/\)$//' \
+            | grep -E '^\./|^[a-zA-Z]' \
+            | grep -vE '^(https?://|mailto:|#)' \
+            | sort -u > /tmp/links.txt
+
+          echo "发现的本地链接:"
+          cat /tmp/links.txt
+
+          BROKEN=0
+          while read -r link; do
+            [ -z "$link" ] && continue
+            if [ ! -e "$link" ] && [ ! -e "${link#./}" ]; then
+              echo "::warning::死链: $link"
+              BROKEN=$((BROKEN+1))
+            fi
+          done < /tmp/links.txt
+
+          if [ "$BROKEN" -gt 0 ]; then
+            echo "::warning::发现 $BROKEN 个死链"
+          fi
+          echo "✓ 死链检查完成"
+
+      - name: 拼写检查 (codespell)
+        continue-on-error: true
+        run: |
+          pip install codespell
+          codespell README.md CHANGELOG.md \
+            --skip='*.tar.gz,*.zip' \
+            --ignore-words-list='WSL,LTS,opencode,deekseek,anomalyco' || true
+
+# -----------------------------------------------------------------------------
+# 任务 6: 汇总 (依赖所有其他任务)
+# -----------------------------------------------------------------------------
+  summary:
+    name: 📊 CI 汇总
+    runs-on: ubuntu-latest
+    needs: [lint, help, integration-test, smoke-test, docs]
+    if: always()
+    steps:
+      - name: 汇总结果
+        run: |
+          echo "## CI 汇总" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 任务 | 状态 |" >> "$GITHUB_STEP_SUMMARY"
+          echo "|------|------|" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 📋 Lint & Static | ${{ needs.lint.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 📖 --help | ${{ needs.help.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 🧪 集成测试 | ${{ needs.integration-test.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 🔥 冒烟测试 | ${{ needs.smoke-test.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "| 📚 文档 | ${{ needs.docs.result }} |" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "📅 触发: ${{ github.event_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "🔗 提交: ${{ github.sha }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "🌿 分支: ${{ github.ref_name }}" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: 失败通知
+        if: failure()
+        run: |
+          echo "::error::CI 失败, 请检查上方任务"
+          echo "详细日志: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+# -----------------------------------------------------------------------------
+# 任务 7: 状态徽章 (供 README 引用)
+# -----------------------------------------------------------------------------
+  badges:
+    name: 🏷️ 状态徽章
+    runs-on: ubuntu-latest
+    needs: [lint, help, integration-test, docs]
+    if: success()
+    steps:
+      - name: 写入徽章 JSON
+        run: |
+          cat > badges.json <<EOF
+          {
+            "ci": "${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci.yml/badge.svg",
+            "lint": "${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci.yml/badge.svg?job=lint",
+            "test": "${{ github.server_url }}/${{ github.repository }}/actions/workflows/ci.yml/badge.svg?job=integration-test"
+          }
+          EOF
+          cat badges.json

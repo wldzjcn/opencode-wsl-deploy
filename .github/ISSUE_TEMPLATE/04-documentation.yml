@@ -1,0 +1,97 @@
+name: 📚 Documentation
+description: 报告文档错误、缺失或不清晰
+title: "[DOCS] "
+labels: ["documentation"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        文档贡献同样重要！📝
+        报告任何 typo、错误、缺失内容、表述不清的地方。
+
+  - type: dropdown
+    id: doc_type
+    attributes:
+      label: 文档类型
+      description: 问题在哪类文档？
+      options:
+        - README.md
+        - CHANGELOG.md
+        - CONTRIBUTING.md
+        - 脚本内注释
+        - --help 输出
+        - 错误信息
+        - 其他
+    validations:
+      required: true
+
+  - type: input
+    id: location
+    attributes:
+      label: 具体位置
+      description: 哪一行 / 哪一节？给出准确位置便于定位
+      placeholder: "README.md §10 FAQ 第 5 条"
+    validations:
+      required: true
+
+  - type: dropdown
+    id: issue_type
+    attributes:
+      label: 问题类型
+      description: 文档有什么问题？
+      options:
+        - Typo / 错别字
+        - 语法错误
+        - 内容错误
+        - 缺失内容
+        - 表述不清
+        - 链接失效
+        - 示例无法运行
+        - 需要翻译
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: current
+    attributes:
+      label: 当前内容
+      description: 把当前文档内容贴出来
+      placeholder: |
+        ```bash
+        opencode run --model <model> "prompt"
+        ```
+    validations:
+      required: true
+
+  - type: textarea
+    id: suggested
+    attributes:
+      label: 建议改法
+      description: 你建议怎么改？（可选）
+      placeholder: |
+        ```bash
+        opencode run --model anthropic/claude-sonnet-4-5 "prompt"
+        ```
+        应改成具体示例，因为 `<model>` 是占位符
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 上下文 / 原因
+      description: 为什么需要改？相关背景
+      placeholder: 新用户看到这个会困惑，不知道 `<model>` 填什么
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已确认这个文档问题没被报告过
+          required: true
+        - label: 我愿意提 PR 直接修复
+          required: false

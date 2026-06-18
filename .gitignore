@@ -1,0 +1,72 @@
+# =============================================================================
+# .gitignore for opencode-wsl-deploy
+# =============================================================================
+
+# --- 编辑器 / IDE ---
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+*.sublime-project
+*.sublime-workspace
+
+# --- 临时文件 ---
+*.tmp
+*.bak
+*.bak.*
+*.orig
+*.log
+*.pid
+*.seed
+*.pid.lock
+
+# --- 敏感信息 (绝不能提交!) ---
+.env
+.env.local
+.env.*.local
+*.pem
+*.key
+*.crt
+*.p12
+secrets/
+config.local.*
+
+# --- 构建产物 (如有) ---
+dist/
+build/
+out/
+*.tar.gz
+*.tar.bz2
+*.zip
+*.tgz
+
+# --- 依赖目录 (如有) ---
+node_modules/
+vendor/
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# --- 测试产物 ---
+coverage/
+.nyc_output/
+*.lcov
+.pytest_cache/
+
+# --- OpenCode 运行时数据 (本仓库已 gitignore, 仅作提醒) ---
+# 这些是部署后的运行时数据, 不会进仓库, 但用户可能要排除
+# ~/.config/opencode/package.json
+# ~/.config/opencode/package-lock.json
+# ~/.config/opencode/node_modules/
+
+# --- WSL 特定 ---
+.wslconfig.bak
+
+# --- 个人脚本 / 测试 ---
+scratch/
+test-local/
+TODO.local.md

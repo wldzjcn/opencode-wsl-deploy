@@ -1,0 +1,120 @@
+name: 💬 Discussion
+description: 发起开放式讨论（建议先去 GitHub Discussions）
+title: "[DISCUSS] "
+labels: ["discussion", "needs-triage"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ⚠️ **请先确认：你的内容真的是"讨论"吗？**
+        不同类型请用对应模板，本模板只用于开放式讨论：
+
+        | 内容类型 | 推荐模板 | 备注 |
+        |---------|---------|------|
+        | 具体问答（怎么用 / 怎么配 / 报错怎么办） | ❓ [Question](03-question.yml) | 有明确答案，单回合可解 |
+        | Bug 报告 | 🐛 [Bug Report](01-bug-report.yml) | 行为偏离预期 |
+        | 功能建议 | 💡 [Feature Request](02-feature-request.yml) | 明确要加什么 |
+        | 文档问题 | 📚 [Documentation](04-documentation.yml) | typo / 错误 / 缺失 |
+        | **开放式讨论（架构 / RFC / 经验 / Show & Tell）** | 💬 **Discussion（本模板）** | 需多回合沟通，无标准答案 |
+
+        💡 **讨论类内容更适合发到 [GitHub Discussions](https://github.com/wanglongde/opencode-wsl-deploy/discussions)**：
+        - 支持分类（Q&A / Ideas / Show and tell / General）
+        - 支持投票、订阅、@ 提醒
+        - 异步沟通更顺畅
+        - 不会被 issue tracker 计入"待办"
+        本 Issue 模板仅在 Discussions 不可用 / 你不想注册 / 临时过渡时使用。
+
+  - type: dropdown
+    id: discussion_type
+    attributes:
+      label: 讨论类型
+      description: 你想讨论的内容属于哪类？
+      options:
+        - 架构 / 设计 / 选型（Architecture / Design）
+        - 路线图 / RFC（Roadmap / Proposal）
+        - 经验分享 / 最佳实践（Best Practice）
+        - Show & Tell（我的部署 / 配置 / 插件 / 周边工具）
+        - 社区运营 / 文档改进
+        - 其他开放话题
+      validations:
+        required: true
+
+  - type: dropdown
+    id: scope
+    attributes:
+      label: 影响范围
+      description: 这个讨论的影响范围是？
+      options:
+        - 仅本项目（opencode-wsl-deploy）
+        - 上游 OpenCode（请优先去上游讨论）
+        - WSL / Ubuntu 生态
+        - LLM Provider（Cohere / Anthropic / OpenAI 等）
+        - 跨项目 / 跨生态
+      validations:
+        required: true
+
+  - type: textarea
+    id: topic
+    attributes:
+      label: 讨论主题
+      description: 用一两句话讲清楚你想讨论什么
+      placeholder: |
+        例如：是否要在 `setup-opencode-wsl.sh` 里默认开启 systemd 的 `WatchdogSec`？
+        目前是 `--auto-restart` 显式开启，但很多新用户首跑时不知道有这个选项，导致 stuck 卡死无人值守。
+      validations:
+        required: true
+
+  - type: textarea
+    id: background
+    attributes:
+      label: 背景 / 动机
+      description: 为什么要讨论这个问题？相关上下文是什么？
+      placeholder: |
+        - 现状：90% 的 issue 都在问 watchdog 怎么开
+        - 趋势：OpenCode 0.4.x 后官方推荐开启 watchdog（防 stuck）
+        - 风险：watchdog 开启后 systemd 会 reload，可能影响同主机的其他服务
+        - 相关 issue: #87 / #112
+      validations:
+        required: false
+
+  - type: textarea
+    id: options
+    attributes:
+      label: 可能的方案 / 备选
+      description: 你能想到的几种处理方式？各有什么优缺点？
+      placeholder: |
+        - 方案 A：保持现状（显式 `--auto-restart`），仅在 README 加更醒目的提示
+        - 方案 B：默认开启 watchdog，但加 `--no-watchdog` 显式关闭
+        - 方案 C：交互式首跑询问（CLI wizard），根据场景动态决策
+        - 方案 D：在 `opencode-wsl-deploy doctor` 子命令中检测并提示
+      validations:
+        required: false
+
+  - type: textarea
+    id: references
+    attributes:
+      label: 关联资源
+      description: 相关的 Issue / PR / 文档 / 外部链接
+      placeholder: |
+        - Issue #87（用户反馈 watchdog 难找）
+        - OpenCode 官方文档 §6.3（watchdog 推荐配置）
+        - systemd.service(5) 手册中 `WatchdogSec=` 章节
+        - RFC 文档（如有）：docs/RFC-001-systemd-watchdog.md
+      validations:
+        required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索 [README](https://github.com/wanglongde/opencode-wsl-deploy/blob/main/README.md) 和 [docs/FAQ.md](https://github.com/wanglongde/opencode-wsl-deploy/blob/main/docs/FAQ.md) 没找到答案
+          required: true
+        - label: 我已搜索 [已有 Issues](https://github.com/wanglongde/opencode-wsl-deploy/issues?q=is%3Aissue) 和 [Discussions](https://github.com/wanglongde/opencode-wsl-deploy/discussions) 确认是开放话题
+          required: true
+        - label: 我能接受讨论周期较长（社区异步沟通，可能 1-7 天才有回复）
+          required: false
+        - label: 我愿意把此 Issue 改写到 [GitHub Discussions](https://github.com/wanglongde/opencode-wsl-deploy/discussions)（如更适合）
+          required: false

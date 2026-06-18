@@ -1,0 +1,100 @@
+# =============================================================================
+# Dependabot: 依赖自动更新
+# -----------------------------------------------------------------------------
+# 监控依赖变更，定期提交 PR
+# 当前启用：GitHub Actions（核心，周更，周一上午 9:00 Asia/Shanghai）
+# 预留入口：npm / pip / docker（启用时机见各段注释）
+# 文档：https://docs.github.com/en/code-security/dependabot/dependabot-version-updates
+# =============================================================================
+
+version: 2
+
+updates:
+
+  # ---------------------------------------------------------------------------
+  # 1. GitHub Actions workflow 依赖（核心，已启用）
+  # ---------------------------------------------------------------------------
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:00"
+      timezone: "Asia/Shanghai"
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: "ci"
+      prefix-development: "ci(dev)"
+      include: "scope"
+    labels:
+      - "dependencies"
+      - "ci"
+    groups:
+      github-actions-minor:
+        patterns:
+          - "*"
+        update-types:
+          - "minor"
+          - "patch"
+      github-actions-major:
+        patterns:
+          - "*"
+        update-types:
+          - "major"
+
+  # ---------------------------------------------------------------------------
+  # 2. npm 依赖（预留入口：当前项目主用 bash，工具脚本无 npm 依赖）
+  # 启用时机：tools/ 下新增 Node 工具（如 Markdown 渲染器、JSON Schema 验证器）
+  # 启用方法：把下面整段（13 行）的行首 `# ` 去掉即可
+  # ---------------------------------------------------------------------------
+  # - package-ecosystem: "npm"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "monthly"
+  #     day: "monday"
+  #     time: "09:00"
+  #     timezone: "Asia/Shanghai"
+  #   open-pull-requests-limit: 3
+  #   commit-message:
+  #     prefix: "build"
+  #     include: "scope"
+  #   labels:
+  #     - "dependencies"
+  #     - "npm"
+
+  # ---------------------------------------------------------------------------
+  # 3. pip 依赖（预留入口：当前项目主用 bash，但 dev 工具链可能引入 Python）
+  # 启用时机：项目加入 Python 工具（如 pre-commit hooks、yamllint 包装器、Python 校验脚本）
+  # 启用方法：把下面整段（13 行）的行首 `# ` 去掉即可
+  # ---------------------------------------------------------------------------
+  # - package-ecosystem: "pip"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "monthly"
+  #     day: "monday"
+  #     time: "09:00"
+  #     timezone: "Asia/Shanghai"
+  #   open-pull-requests-limit: 3
+  #   commit-message:
+  #     prefix: "build"
+  #     include: "scope"
+  #   labels:
+  #     - "dependencies"
+  #     - "python"
+
+  # ---------------------------------------------------------------------------
+  # 4. Docker 镜像（预留入口）
+  # 启用时机：项目加入 Dockerfile（如 docker-compose 化部署）
+  # 启用方法：把下面整段（10 行）的行首 `# ` 去掉即可
+  # ---------------------------------------------------------------------------
+  # - package-ecosystem: "docker"
+  #   directory: "/"
+  #   schedule:
+  #     interval: "monthly"
+  #     day: "monday"
+  #     time: "09:00"
+  #     timezone: "Asia/Shanghai"
+  #   open-pull-requests-limit: 3
+  #   labels:
+  #     - "dependencies"
+  #     - "docker"

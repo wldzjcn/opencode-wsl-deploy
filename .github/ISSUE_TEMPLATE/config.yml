@@ -1,0 +1,20 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 💬 GitHub Discussions
+    url: https://github.com/wanglongde/opencode-wsl-deploy/discussions
+    about: 推荐在这里提问、讨论、分享使用经验
+  - name: 📚 README 文档
+    url: https://github.com/wanglongde/opencode-wsl-deploy/blob/main/README.md
+    about: 查阅完整文档（18 章 + 3 附录）
+  - name: 🔍 搜索已有 Issue
+    url: https://github.com/wanglongde/opencode-wsl-deploy/issues?q=is%3Aissue
+    about: 看看是否已有人提过类似问题
+  - name: 📋 CHANGELOG
+    url: https://github.com/wanglongde/opencode-wsl-deploy/blob/main/CHANGELOG.md
+    about: 查看版本更新历史
+  - name: 🐙 OpenCode 官方
+    url: https://github.com/anomalyco/opencode/issues
+    about: OpenCode 本身的问题请去上游仓库报告
+  - name: 🔒 安全问题
+    url: mailto:wanglongde@hotmail.com?subject=[SECURITY]
+    about: 私下报告安全问题（请勿公开 Issue）

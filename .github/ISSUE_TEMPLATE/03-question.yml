@@ -1,0 +1,77 @@
+name: ❓ Question
+description: 提问或寻求使用帮助
+title: "[QUESTION] "
+labels: ["question"]
+assignees: []
+
+body:
+  - type: markdown
+    attributes:
+      value: |
+        💡 **先看一遍**：
+        1. [README 快速开始](https://github.com/wanglongde/opencode-wsl-deploy#4-快速开始)
+        2. [README FAQ 章节](https://github.com/wanglongde/opencode-wsl-deploy/blob/main/README.md#10-故障排查-faq)
+        3. [已有 Discussions](https://github.com/wanglongde/opencode-wsl-deploy/discussions)
+        4. [已有 Issues](https://github.com/wanglongde/opencode-wsl-deploy/issues?q=is%3Aissue)
+        5. [OpenCode 文档](https://opencode.ai/docs)
+
+        如果搜不到答案，欢迎提问！🎉
+
+  - type: dropdown
+    id: question_type
+    attributes:
+      label: 问题类型
+      description: 你的问题属于哪类？
+      options:
+        - 安装问题
+        - 使用问题
+        - 配置问题
+        - 升级问题
+        - 卸载问题
+        - OpenCode 本身的问题
+        - 其他
+    validations:
+      required: true
+
+  - type: textarea
+    id: question
+    attributes:
+      label: 问题
+      description: 清晰描述你的问题
+      placeholder: |
+        例如：怎么从 deepseek 切换到 anthropic？
+    validations:
+      required: true
+
+  - type: textarea
+    id: tried
+    attributes:
+      label: 你已尝试的方法
+      description: 描述你已经尝试过的方法及其结果
+      placeholder: |
+        1. 跑 `setup-opencode-wsl.sh -p anthropic` 报错
+        2. 看 README 没找到相关章节
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: 上下文
+      description: 任何其他相关信息（环境、配置、错误信息等）
+      placeholder: |
+        - WSL: 2.0.9
+        - Ubuntu: 24.04
+        - 错误: bash: opencode: command not found
+    validations:
+      required: false
+
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: 提交前确认
+      options:
+        - label: 我已搜索 [README](https://github.com/wanglongde/opencode-wsl-deploy)、[已有 Issues](https://github.com/wanglongde/opencode-wsl-deploy/issues) 和 [Discussions](https://github.com/wanglongde/opencode-wsl-deploy/discussions)
+          required: true
+        - label: 我的问题不是 Bug 报告（如是请用 Bug Report 模板）
+          required: true

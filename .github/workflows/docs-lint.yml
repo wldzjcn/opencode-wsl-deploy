@@ -1,0 +1,303 @@
+# =============================================================================
+# GitHub Actions: Docs Lint
+# -----------------------------------------------------------------------------
+# 文档质量保障：链接检查、Markdown 风格、frontmatter 验证、拼写检查
+# 触发时机: push / pull_request（仅改动 docs/ 或根 md 时）
+# 失败时阻止 PR 合并
+# =============================================================================
+
+name: Docs Lint
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - '**/*.md'
+      - '**/*.yml'
+      - '**/*.yaml'
+      - '.github/**'
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - '**/*.md'
+      - '**/*.yml'
+      - '**/*.yaml'
+      - '.github/**'
+  workflow_dispatch:
+
+# 防止重复跑（如果 CI 在跑则跳过）
+concurrency:
+  group: docs-lint-${{ github.ref }}
+  cancel-in-progress: true
+
+# 只在 main / dev 失败时设为 required
+permissions:
+  contents: read
+
+jobs:
+  # ----------------------------------------------------------------------------
+  # Job 1: Markdown 链接检查（防链接腐烂）
+  # ----------------------------------------------------------------------------
+  link-check:
+    name: Link Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install markdown-link-check
+        run: pip install --quiet markdown-link-check==10.2.5
+
+      - name: Run link check
+        env:
+          # 静默 GitHub API rate limit 警告
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 创建配置：忽略部分已知跳过的链接
+          cat > .markdown-link-check.json <<'EOF'
+          {
+            "ignorePatterns": [
+              {
+                "pattern": "^https://github.com/.*/(issues|discussions|actions)$"
+              },
+              {
+                "pattern": "^http://localhost:"
+              },
+              {
+                "pattern": "^http://127.0.0.1:"
+              },
+              {
+                "pattern": "^https://example\\.com"
+              }
+            ],
+            "replacementPatterns": [
+              {
+                "pattern": "^/",
+                "replacement": "{{BASEURL}}/"
+              }
+            ],
+            "httpHeaders": [
+              {
+                "urls": ["https://github.com", "https://api.github.com"],
+                "headers": ["Accept: application/vnd.github.v3+json"]
+              }
+            ],
+            "timeout": "20s",
+            "retryOn429": true,
+            "retryCount": 3,
+            "fallbackRetryDelay": "30s"
+          }
+          EOF
+
+          # 检查所有 Markdown 文件
+          echo "Checking Markdown links..."
+          find . -type f -name '*.md' \
+            -not -path './node_modules/*' \
+            -not -path './.git/*' \
+            -not -path './output/*' \
+            -print0 | xargs -0 -n1 -P4 \
+            python -m markdown_link_checker config:.markdown-link-check.json 2>&1 | tee /tmp/link-check.log
+
+          # 统计
+          BROKEN=$(grep -c 'ERROR' /tmp/link-check.log || true)
+          echo "Broken links: $BROKEN"
+          if [ "$BROKEN" -gt 0 ]; then
+            echo "::error::Found $BROKEN broken links. See /tmp/link-check.log for details."
+            exit 1
+          fi
+
+  # ----------------------------------------------------------------------------
+  # Job 2: Markdown 风格检查
+  # ----------------------------------------------------------------------------
+  markdownlint:
+    name: Markdown Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run markdownlint
+        run: |
+          # 安装 markdownlint-cli
+          npm install -g markdownlint-cli@0.42.0
+
+          # 配置文件：合理宽松的规则
+          cat > .markdownlint.json <<'EOF'
+          {
+            "default": true,
+            "MD013": false,
+            "MD024": { "siblings_only": true },
+            "MD033": false,
+            "MD041": false,
+            "MD046": { "style": "fenced" },
+            "no-hard-tabs": false,
+            "no-inline-html": false,
+            "first-line-h1": false,
+            "line-length": false
+          }
+          EOF
+
+          # 跳过 ISSUE_TEMPLATE 内的 GitHub 特定字段
+          markdownlint \
+            --config .markdownlint.json \
+            --ignore node_modules \
+            --ignore output \
+            --ignore CHANGELOG.md \
+            '**/*.md' || exit 1
+
+  # ----------------------------------------------------------------------------
+  # Job 3: YAML 风格检查
+  # ----------------------------------------------------------------------------
+  yamllint:
+    name: YAML Lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run yamllint
+        run: |
+          pip install --quiet yamllint==1.35.1
+          cat > .yamllint.yml <<'EOF'
+          extends: default
+          rules:
+            line-length:
+              max: 200
+              level: warning
+            document-start: disable
+            truthy:
+              check-keys: false
+            comments:
+              require-starting-space: true
+              min-spaces-from-content: 1
+            braces:
+              max-spaces-inside: 1
+            octal-values:
+              forbid-implicit-octal: true
+              forbid-explicit-octal: false
+          EOF
+          yamllint --config-file .yamllint.yml .
+
+  # ----------------------------------------------------------------------------
+  # Job 4: frontmatter 验证（针对 docs/*.md）
+  # ----------------------------------------------------------------------------
+  frontmatter:
+    name: Frontmatter Validate
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Validate frontmatter
+        run: |
+          python <<'PY'
+          import os
+          import sys
+          import re
+
+          # docs/ 中标记为"✅ 稳定"的文件必须有 frontmatter
+          REQUIRED = [
+              'docs/README.md',
+              'docs/PR_EXAMPLE.md',
+              'docs/FAQ.md',
+              'docs/ARCHITECTURE.md',
+              'docs/REVIEW_GUIDE.md',
+              'docs/RELEASE_CHECKLIST.md',
+          ]
+
+          errors = []
+          for f in REQUIRED:
+              if not os.path.exists(f):
+                  print(f"⚠️  Missing: {f}")
+                  continue
+              with open(f, encoding='utf-8') as fp:
+                  content = fp.read(2048)  # 只看头部
+              if not content.startswith('---'):
+                  errors.append(f"  - {f}: missing frontmatter (should start with ---)")
+              elif not re.search(r'\n---\n', content[3:]):
+                  errors.append(f"  - {f}: malformed frontmatter (no closing ---)")
+
+          if errors:
+              print("::error::Frontmatter validation failed:")
+              for e in errors:
+                  print(e)
+              sys.exit(1)
+          else:
+              print("✓ All docs have valid frontmatter")
+          PY
+
+  # ----------------------------------------------------------------------------
+  # Job 5: 拼写检查（codespell）
+  # ----------------------------------------------------------------------------
+  spelling:
+    name: Spelling Check
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Run codespell
+        run: |
+          pip install --quiet codespell==2.2.6
+
+          # 自定义词典：项目专有词
+          cat > .codespell-ignore <<'EOF'
+          opencode
+          WSL
+          wsl
+          systemd
+          ufw
+          opencodejson
+          README
+          CHANGELOG
+          EOF
+
+          codespell \
+            --skip='./output,./.git,./node_modules,*.lock,*.tar.gz,*.zip' \
+            --ignore-words=.codespell-ignore \
+            --builtin=clear,rare,informal,usage,code,names \
+            **/*.md **/*.yml **/*.yaml **/*.sh 2>&1 | tee /tmp/codespell.log
+
+          if [ -s /tmp/codespell.log ]; then
+              echo "::warning::Found potential typos (see /tmp/codespell.log)"
+              # 不强制失败，仅警告
+              # exit 1
+          fi
+
+  # ----------------------------------------------------------------------------
+  # 总览：所有检查通过
+  # ----------------------------------------------------------------------------
+  all-passed:
+    name: All Checks Passed
+    runs-on: ubuntu-latest
+    needs: [link-check, markdownlint, yamllint, frontmatter, spelling]
+    if: success()
+    steps:
+      - name: Summary
+        run: |
+          echo "## ✅ Docs Lint Summary" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "| Check | Status |" >> $GITHUB_STEP_SUMMARY
+          echo "|-------|--------|" >> $GITHUB_STEP_SUMMARY
+          echo "| 🔗 Link Check | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 📝 Markdown Lint | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| ⚙️  YAML Lint | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 📋 Frontmatter | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "| 🔤 Spelling | ✓ |" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "All documentation quality checks passed! 🎉" >> $GITHUB_STEP_SUMMARY

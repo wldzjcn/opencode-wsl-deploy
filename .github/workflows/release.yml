@@ -1,0 +1,251 @@
+# =============================================================================
+# GitHub Actions Release for setup-opencode-wsl.sh
+# -----------------------------------------------------------------------------
+# tag 推送时自动:
+#   1. 跑完整测试 (确保质量)
+#   2. 提取 CHANGELOG 中对应版本的内容
+#   3. 创建 tarball + SHA256
+#   4. 创建 GitHub Release
+#   5. 上传 artifacts
+# =============================================================================
+
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'         # v1.0.0, v1.2.3, etc.
+      - 'v*.*.*-*'       # v1.0.0-rc1, v2.0.0-beta
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '发布 tag (如 v1.0.0)'
+        required: true
+        default: 'v1.0.0'
+      prerelease:
+        description: '标记为预发布?'
+        required: false
+        default: 'false'
+
+# 只有 main 分支的 tag 才发布
+permissions:
+  contents: write   # 创建 release 需要
+
+env:
+  SCRIPT_NAME: setup-opencode-wsl.sh
+  PROJECT_NAME: opencode-wsl-deploy
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 预检: tag 格式 + 跑完整测试
+  # ---------------------------------------------------------------------------
+  preflight:
+    name: 🔍 预检 & 测试
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.parse.outputs.version }}
+      clean_version: ${{ steps.parse.outputs.clean_version }}
+      is_prerelease: ${{ steps.parse.outputs.is_prerelease }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 解析 tag 版本
+        id: parse
+        run: |
+          # 取 tag (workflow_dispatch 时用输入, push 时用 ref)
+          if [ "${{ github.event_name }}" = "push" ]; then
+            TAG="${GITHUB_REF#refs/tags/}"
+          else
+            TAG="${{ github.event.inputs.tag }}"
+          fi
+          echo "tag=$TAG"
+
+          # 校验 SemVer 格式
+          if ! [[ "$TAG" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)(-([a-zA-Z0-9.-]+))?$ ]]; then
+            echo "::error::tag 不符合 SemVer 格式: $TAG"
+            echo "期望: v1.2.3 或 v1.2.3-rc1"
+            exit 1
+          fi
+
+          # 提取版本号
+          VERSION="${TAG#v}"
+          CLEAN_VERSION="${VERSION%%-*}"
+          PRERELEASE_FLAG="false"
+          if [[ "$VERSION" == *"-"* ]]; then
+            PRERELEASE_FLAG="true"
+          fi
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "clean_version=$CLEAN_VERSION" >> "$GITHUB_OUTPUT"
+          echo "is_prerelease=$PRERELEASE_FLAG" >> "$GITHUB_OUTPUT"
+          echo "✓ tag 格式正确: $TAG"
+
+      - name: 跑完整 CI
+        run: |
+          echo "::group::完整测试"
+          bash -n "$SCRIPT_NAME"
+          shellcheck "$SCRIPT_NAME" || sudo apt-get install -y shellcheck && shellcheck "$SCRIPT_NAME"
+          bash "$SCRIPT_NAME" --help | head -10
+          echo "✓ 预检通过"
+
+      - name: 验证 CHANGELOG 包含该版本
+        run: |
+          VERSION="${{ steps.parse.outputs.version }}"
+          if ! grep -q "## \[$VERSION\]" CHANGELOG.md; then
+            echo "::error::CHANGELOG.md 缺少版本 [${VERSION}]"
+            echo "请先在 CHANGELOG.md 添加该版本的变更记录"
+            exit 1
+          fi
+          echo "✓ CHANGELOG 包含 [${VERSION}]"
+
+  # ---------------------------------------------------------------------------
+  # 构建: 打包 + 生成校验和
+  # ---------------------------------------------------------------------------
+  build:
+    name: 📦 构建
+    runs-on: ubuntu-latest
+    needs: preflight
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 设置变量
+        run: |
+          VERSION="${{ needs.preflight.outputs.version }}"
+          echo "VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: 准备发布目录
+        run: |
+          set -e
+          RELEASE_DIR="${PROJECT_NAME}-${VERSION}"
+          mkdir -p "$RELEASE_DIR"
+
+          # 复制文件
+          cp "$SCRIPT_NAME" "$RELEASE_DIR/"
+          cp README.md      "$RELEASE_DIR/"
+          cp CHANGELOG.md   "$RELEASE_DIR/"
+          cp LICENSE        "$RELEASE_DIR/" 2>/dev/null || true
+
+          # 加 .github/workflows (供其他用户复用 CI)
+          if [ -d .github ]; then
+            cp -r .github "$RELEASE_DIR/"
+          fi
+
+          # 设置可执行
+          chmod +x "$RELEASE_DIR/$SCRIPT_NAME"
+
+          echo "--- 发布目录 ---"
+          ls -la "$RELEASE_DIR"
+          find "$RELEASE_DIR" -type f | head -20
+
+      - name: 创建 tarball
+        run: |
+          set -e
+          VERSION="${{ needs.preflight.outputs.version }}"
+          TARBALL="${PROJECT_NAME}-${VERSION}.tar.gz"
+
+          tar -czf "$TARBALL" -C . "${PROJECT_NAME}-${VERSION}"
+          echo "tarball=$TARBALL"
+          ls -la "$TARBALL"
+
+      - name: 生成 SHA256SUMS
+        run: |
+          sha256sum "${PROJECT_NAME}-${{ env.VERSION }}.tar.gz" > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: 上传 artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-artifacts
+          path: |
+            ${PROJECT_NAME}-${VERSION}.tar.gz
+            SHA256SUMS
+          retention-days: 90
+
+  # ---------------------------------------------------------------------------
+  # 发布: 创建 GitHub Release
+  # ---------------------------------------------------------------------------
+  release:
+    name: 🚀 创建 Release
+    runs-on: ubuntu-latest
+    needs: [preflight, build]
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: 下载 artifacts
+        uses: actions/download-artifact@v4
+        with:
+          name: release-artifacts
+          path: dist
+
+      - name: 验证 artifacts
+        run: |
+          ls -la dist/
+          test -f "dist/${PROJECT_NAME}-${{ needs.preflight.outputs.version }}.tar.gz" \
+            || (echo "::error::tarball 缺失"; exit 1)
+          test -f dist/SHA256SUMS \
+            || (echo "::error::SHA256SUMS 缺失"; exit 1)
+          echo "✓ artifacts 完整"
+
+      - name: 提取 CHANGELOG 内容
+        id: changelog
+        run: |
+          VERSION="${{ needs.preflight.outputs.version }}"
+          # 用 awk 提取 [VERSION] 到下个 [ 之间的内容
+          NOTES=$(awk -v ver="[$VERSION]" '
+            $0 ~ "^## " ver {flag=1; next}
+            /^## \[/ && flag {exit}
+            flag {print}
+          ' CHANGELOG.md)
+
+          if [ -z "$NOTES" ]; then
+            echo "::warning::CHANGELOG 未找到 [${VERSION}], 使用默认 notes"
+            NOTES="Release ${VERSION}"
+          fi
+
+          # 写临时文件 (避免多行变量)
+          echo "$NOTES" > /tmp/release-notes.md
+          echo "--- 提取的 notes ---"
+          cat /tmp/release-notes.md
+
+      - name: 创建 Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.ref_name }}
+          name: ${{ github.ref_name }} ${{ needs.preflight.outputs.is_prerelease == 'true' && '🚧 (预发布)' || '🎉' }}
+          body_path: /tmp/release-notes.md
+          draft: false
+          prerelease: ${{ needs.preflight.outputs.is_prerelease == 'true' || github.event.inputs.prerelease == 'true' }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+          files: |
+            dist/${PROJECT_NAME}-${{ needs.preflight.outputs.version }}.tar.gz
+            dist/SHA256SUMS
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: 发布摘要
+        if: success()
+        run: |
+          echo "## 🚀 Release ${VERSION} 已创建" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "📦 **Tag**: \`${GITHUB_REF_NAME}\`" >> "$GITHUB_STEP_SUMMARY"
+          echo "📝 **Type**: ${{ needs.preflight.outputs.is_prerelease == 'true' && '预发布' || '正式发布' }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "🔗 **Release URL**: ${{ github.server_url }}/${{ github.repository }}/releases/tag/${{ github.ref_name }}" >> "$GITHUB_STEP_SUMMARY"
+          echo "" >> "$GITHUB_STEP_SUMMARY"
+          echo "### 用户安装命令" >> "$GITHUB_STEP_SUMMARY"
+          echo '```bash' >> "$GITHUB_STEP_SUMMARY"
+          echo "# 下载" >> "$GITHUB_STEP_SUMMARY"
+          echo "curl -fsSL https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/${PROJECT_NAME}-${{ needs.preflight.outputs.version }}.tar.gz -o release.tar.gz" >> "$GITHUB_STEP_SUMMARY"
+          echo "tar -xzf release.tar.gz" >> "$GITHUB_STEP_SUMMARY"
+          echo 'cd ${PROJECT_NAME}-${{ needs.preflight.outputs.version }}' >> "$GITHUB_STEP_SUMMARY"
+          echo 'bash $SCRIPT_NAME' >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
