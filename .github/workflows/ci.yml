@@ -45,7 +45,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: 📥 检出代码
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0  # 完整历史, 给 diff 检查用
 
@@ -112,7 +112,7 @@ jobs:
 
       - name: 📤 上传 Lint 报告
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: lint-report
           path: |
@@ -129,7 +129,7 @@ jobs:
     timeout-minutes: 2
     needs: lint
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: 设置可执行
         run: chmod +x "$SCRIPT_PATH"
@@ -182,7 +182,7 @@ jobs:
       DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY || 'sk-test-fake-key-for-ci' }}
 
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: 设置可执行
         run: chmod +x "$SCRIPT_PATH"
@@ -268,7 +268,7 @@ jobs:
     needs: [lint, help]
     if: github.event_name == 'pull_request' || github.event_name == 'workflow_dispatch'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - run: chmod +x "$SCRIPT_PATH"
 
       - name: 跳过 (无 API Key)
@@ -294,7 +294,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 3
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
       - name: README.md 必含项
         run: |
